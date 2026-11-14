@@ -141,7 +141,9 @@ Drag the grip beside an agent's heading to reorder sections. You can also focus
 the grip and press **Up/Down**; **Escape** cancels an active drag. The order is
 remembered across refreshes and restarts, together with collapsed sections.
 
-The normal window size and position are saved when you close the app, in
+The close button quits LimitBar. Set `on_close = "tray"` in the [config file](#configuration)
+to hide the window and keep the process running instead. The window size and
+position are saved either way, in
 `window-state.json` beside `settings.json`. They are restored only when the
 monitor configuration still matches: monitor identity, position, resolution,
 scale, primary display and work area. The saved window must fit entirely within
@@ -149,6 +151,41 @@ one monitor's work area. Otherwise it opens at the default size, fitted and
 centered in the primary monitor's work area, so a disconnected monitor cannot
 leave the widget off screen. Closing while minimized or maximized preserves
 the last normal size and position.
+
+## Configuration
+
+Optional settings live in `limitbar.toml` in your home directory. LimitBar reads
+the file when it starts and never writes it. Changing it takes effect on the
+next launch. Layout preferences (interval, pin, section order) stay in
+`settings.json`, described [below](#where-settings-live).
+
+| Platform | Path |
+|---|---|
+| Linux, macOS | `~/limitbar.toml` |
+| Windows | `%USERPROFILE%\limitbar.toml`, the user folder (`C:\Users\<you>\limitbar.toml`) |
+
+```toml
+# Agents listed here are not discovered and not queried.
+disable_limit_tracking = ["claude", "codex"]
+
+# "exit" quits when you press Close. This is the default.
+# "tray" hides the window and leaves LimitBar running.
+on_close = "exit"
+```
+
+Agent ids are `claude`, `codex`, `cursor`, `gemini`, `antigravity`, and
+`opencode`. Matching ignores case. A disabled agent is skipped entirely:
+LimitBar does not check whether it is installed, does not open its credential
+files, and does not send a usage request. Grok usage belongs to `cursor`;
+there is no separate id for it.
+
+`on_close` applies to the Close button and to closing the window from the
+system. `exit` saves the window position and quits, which also removes the
+tray icon. `tray` hides the window and leaves the tray icon in place. The
+minimize button still minimizes, and the tray menu can still hide or quit.
+
+An unknown agent id or an unknown `on_close` value is ignored. A missing or
+unreadable file means every installed agent is checked and Close quits.
 
 ## Building
 
@@ -258,12 +295,13 @@ cargo run -p limitbar-core --example probe
 
 prints exactly what the widget would draw, without opening a window — useful for
 comparing against `/usage` in `claude` and `/status` in `codex`, and for diagnosing
-a section that shows an error. It prints percentages and reset times only.
+a section that shows an error. Agents disabled in `limitbar.toml` are omitted.
+It prints percentages and reset times only.
 
 ## How it is put together
 
 ```
-core/        limitbar-core — domain model, providers, polling policy. No Tauri.
+core/        limitbar-core — domain model, providers, polling, limitbar.toml. No Tauri.
 src-tauri/   the desktop shell: a window, geometry persistence and six commands.
 src/         the widget: title bar, interval picker, sections, gauges.
 ```
@@ -274,8 +312,8 @@ knowledge — where credentials live, how to form the request, how to read the r
 — sits behind one `LimitProvider` trait. The widgets only ever see a neutral
 `Snapshot` / `AgentSnapshot` / `Gauge` model and never mention a vendor.
 
-Adding another agent is one new file under `core/src/providers/` and one line in
-`default_providers()`. No widget code changes.
+Adding another agent is one new file under `core/src/providers/`, one line in
+`default_providers()`, and its id in `KNOWN_PROVIDER_IDS`. No widget code changes.
 
 ## Tests
 

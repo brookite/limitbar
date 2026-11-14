@@ -1,6 +1,7 @@
 //! Desktop shell. Everything interesting lives in `limitbar-core`; this file only
 //! wires it to a window and exposes it to the frontend.
 
+use limitbar_core::config::OnClose;
 use limitbar_core::model::{AgentSnapshot, AgentStatus, Severity, Snapshot, INTERVAL_CHOICES};
 use limitbar_core::providers::Monitor;
 use limitbar_core::settings::{self, Settings};
@@ -16,6 +17,7 @@ const TRAY_ID: &str = "main-tray";
 struct AppState {
     monitor: Mutex<Monitor>,
     last_snapshot: Mutex<Option<Snapshot>>,
+    on_close: OnClose,
 }
 
 #[tauri::command]
@@ -68,10 +70,25 @@ fn minimize_window(window: tauri::Window) -> Result<(), String> {
 
 #[tauri::command]
 fn close_window(window: tauri::Window) -> Result<(), String> {
+    request_close(&window)
+}
+
+/// Close follows `on_close` in `limitbar.toml`. The default quits; `tray` hides.
+fn request_close(window: &tauri::Window) -> Result<(), String> {
     if let Some(tracker) = window.try_state::<window_state::Tracker>() {
-        tracker.save(&window);
+        tracker.save(window);
     }
-    window.hide().map_err(|err| err.to_string())
+    let on_close = window
+        .try_state::<AppState>()
+        .map(|state| state.on_close)
+        .unwrap_or_default();
+    match on_close {
+        OnClose::Tray => window.hide().map_err(|err| err.to_string()),
+        OnClose::Exit => {
+            window.app_handle().exit(0);
+            Ok(())
+        }
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -349,8 +366,14 @@ pub fn run() {
 
     tauri::Builder::default()
         .setup(|app| {
+            let user_config = limitbar_core::config::load();
             let saved = settings::load();
-            let tracker = window_state::Tracker::default();
+            app.manage(window_state::Tracker::default());
+            app.manage(AppState {
+                monitor: Mutex::new(Monitor::new(limitbar_core::providers_for(&user_config))),
+                last_snapshot: Mutex::new(None),
+                on_close: user_config.on_close,
+            });
             if let Some(webview) = app.get_webview_window("main") {
                 let window = webview.as_ref().window();
                 if let Some(icon) = app.default_window_icon().cloned() {
@@ -360,35 +383,30 @@ pub fn run() {
                     eprintln!("limitbar: could not restore window state: {error}");
                     let _ = window.center();
                 }
-                tracker.remember(&window);
+                if let Some(tracker) = app.try_state::<window_state::Tracker>() {
+                    tracker.remember(&window);
+                }
                 let _ = window.set_always_on_top(saved.always_on_top);
                 window.show()?;
             }
             if let Err(error) = setup_tray(app) {
                 eprintln!("limitbar: could not create tray icon: {error}");
             }
-            app.manage(tracker);
-            app.manage(AppState {
-                monitor: Mutex::new(Monitor::new(limitbar_core::default_providers())),
-                last_snapshot: Mutex::new(None),
-            });
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
             }
-            let Some(tracker) = window.try_state::<window_state::Tracker>() else {
-                return;
-            };
             match event {
                 tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-                    tracker.remember(window)
+                    if let Some(tracker) = window.try_state::<window_state::Tracker>() {
+                        tracker.remember(window);
+                    }
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    tracker.save(window);
-                    let _ = window.hide();
+                    let _ = request_close(window);
                 }
                 _ => {}
             }

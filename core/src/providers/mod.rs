@@ -1,5 +1,6 @@
 //! Per-agent support lives behind [`LimitProvider`]. Adding an agent means adding a
-//! module here and one line in [`default_providers`]; no widget code changes.
+//! module here, one line in [`default_providers`], and its id in
+//! [`crate::config::KNOWN_PROVIDER_IDS`]. No widget code changes.
 
 pub mod antigravity;
 pub mod claude;
@@ -176,6 +177,22 @@ pub fn default_providers() -> Vec<Box<dyn LimitProvider>> {
         Box::new(antigravity::AntigravityProvider),
         Box::new(opencode::OpenCodeProvider),
     ]
+}
+
+/// Providers that `config` still wants checked. Disabled agents are removed
+/// before install detection, credential reads, or usage requests.
+pub fn providers_for(config: &crate::config::Config) -> Vec<Box<dyn LimitProvider>> {
+    without_disabled(default_providers(), config)
+}
+
+fn without_disabled(
+    providers: Vec<Box<dyn LimitProvider>>,
+    config: &crate::config::Config,
+) -> Vec<Box<dyn LimitProvider>> {
+    providers
+        .into_iter()
+        .filter(|provider| config.allows(provider.id()))
+        .collect()
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -875,5 +892,81 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         let stored = std::fs::read_to_string(&path).unwrap();
         assert!(!stored.contains("private") && !stored.contains("token"));
+    }
+
+    #[test]
+    fn provider_ids_match_the_names_accepted_by_limitbar_toml() {
+        use std::collections::BTreeSet;
+        let ids: BTreeSet<_> = default_providers()
+            .iter()
+            .map(|provider| provider.id())
+            .collect();
+        let known: BTreeSet<_> = crate::config::KNOWN_PROVIDER_IDS.iter().copied().collect();
+        assert_eq!(ids, known);
+    }
+
+    #[test]
+    fn providers_for_skips_disabled_agents_and_preserves_order() {
+        let config =
+            crate::config::parse("disable_limit_tracking = [\"codex\", \"gemini\"]\n").config;
+        let ids: Vec<_> = providers_for(&config)
+            .iter()
+            .map(|provider| provider.id())
+            .collect();
+        assert_eq!(ids, ["claude", "cursor", "antigravity", "opencode"]);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_agent_is_never_checked() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct Counting {
+            checks: Arc<AtomicUsize>,
+            fetches: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl LimitProvider for Counting {
+            fn id(&self) -> &'static str {
+                "claude"
+            }
+            fn display_name(&self) -> &'static str {
+                "Claude Code"
+            }
+            fn host(&self) -> &'static str {
+                "localhost"
+            }
+            fn default_base_url(&self) -> &'static str {
+                "http://localhost"
+            }
+            fn is_installed(&self) -> bool {
+                self.checks.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+            async fn fetch(
+                &self,
+                _: &reqwest::Client,
+                _: &str,
+            ) -> Result<AgentReading, ProviderError> {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                Err(ProviderError::NotSignedIn)
+            }
+        }
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let config = crate::config::parse("disable_limit_tracking = [\"Claude\"]\n").config;
+        let providers = without_disabled(
+            vec![Box::new(Counting {
+                checks: checks.clone(),
+                fetches: fetches.clone(),
+            })],
+            &config,
+        );
+        let mut monitor = Monitor::with_client(http_client(), providers);
+        assert!(monitor.refresh().await.agents.is_empty());
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+        assert_eq!(fetches.load(Ordering::SeqCst), 0);
     }
 }

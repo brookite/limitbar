@@ -1,4 +1,5 @@
 //! Prints what the providers see, without starting a window.
+//! Agents named in the home-directory `limitbar.toml` are skipped, same as the widget.
 //!
 //! Useful for checking the widget's numbers against `claude /usage` and
 //! `codex /status`, and for diagnosing a section that shows an error. It prints
@@ -8,7 +9,8 @@
 
 #[tokio::main]
 async fn main() {
-    let mut monitor = limitbar_core::Monitor::new(limitbar_core::default_providers());
+    let config = limitbar_core::config::load();
+    let mut monitor = limitbar_core::Monitor::new(limitbar_core::providers_for(&config));
     let snapshot = monitor.refresh().await;
 
     for agent in &snapshot.agents {
